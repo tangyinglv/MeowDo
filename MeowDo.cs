@@ -83,10 +83,32 @@ class Cat:Window {
  static string due(Job j){return (j.kind=="每日"?Today():j.end)+" "+j.time;}
  static bool active(Job j){return j.kind!="每日"||(String.CompareOrdinal(j.start,Today())<=0&&String.CompareOrdinal(j.end,Today())>=0);}
  List<string> groups=new List<string>{"贯穿","每日","截止"};
+ Dictionary<string,string> captions=new Dictionary<string,string>();
+ string caption(string id){return captions.ContainsKey(id)?captions[id]:id;}
+ void saveNames(){put("group-names.json",json.Serialize(captions));}
  string category(Job j){var g=j.group??j.kind;return groups.Contains(g)?g:"未分组";}
+ static ControlTemplate menuFrame=(ControlTemplate)XamlReader.Parse(@"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='ContextMenu'>
+ <Border Margin='10,8,10,13' Background='#FFFEFA' BorderBrush='#DDE6D7' BorderThickness='1' CornerRadius='16' Padding='6' Width='158'>
+ <Border.Effect><DropShadowEffect BlurRadius='12' ShadowDepth='3' Direction='270' Color='#253D32' Opacity='0.19'/></Border.Effect>
+ <ItemsPresenter/></Border></ControlTemplate>");
+ static ControlTemplate menuRow=(ControlTemplate)XamlReader.Parse(@"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='MenuItem'>
+ <Border BorderBrush='#E6EBDC' BorderThickness='{TemplateBinding BorderThickness}' Background='Transparent' Padding='{TemplateBinding Padding}'>
+ <Border Name='bg' Background='Transparent' CornerRadius='10' Height='36'>
+ <StackPanel Orientation='Horizontal' VerticalAlignment='Center' Margin='12,0,0,0'>
+ <TextBlock FontFamily='Segoe MDL2 Assets' FontSize='15' Width='29' VerticalAlignment='Center' Foreground='{TemplateBinding Foreground}' Text='{TemplateBinding Tag}'/>
+ <ContentPresenter ContentSource='Header' VerticalAlignment='Center'/>
+ </StackPanel></Border></Border>
+ <ControlTemplate.Triggers>
+ <Trigger Property='IsHighlighted' Value='True'><Setter TargetName='bg' Property='Background' Value='{Binding Background, RelativeSource={RelativeSource TemplatedParent}}'/></Trigger>
+ <Trigger Property='IsEnabled' Value='False'><Setter Property='Opacity' Value='0.42'/></Trigger>
+ </ControlTemplate.Triggers></ControlTemplate>");
  void menu(FrameworkElement target,string title,Action action,bool enabled=true){
- if(target.ContextMenu==null)target.ContextMenu=new ContextMenu{FontFamily=panel.FontFamily,FontSize=14,Background=ink("#F8FAF4"),Foreground=ink("#294942")};
- var item=new MenuItem{Header=title,IsEnabled=enabled,Padding=new Thickness(9,6,9,6)};
+ if(target.ContextMenu==null)target.ContextMenu=new ContextMenu{FontFamily=panel.FontFamily,FontSize=14,Background=Brushes.Transparent,Template=menuFrame,UseLayoutRounding=true,HasDropShadow=false};
+ bool danger=title.StartsWith("删除"),split=danger&&target.ContextMenu.Items.Count>0;
+ var item=new MenuItem{Header=title,IsEnabled=enabled,Template=menuRow,FocusVisualStyle=null,Cursor=Cursors.Hand,
+ Foreground=ink(danger?"#A34D41":"#304E42"),Background=ink(danger?"#FAEDE7":"#E6F0DD"),
+ Tag=danger?"\uE74D":title=="添加任务"?"\uE710":"\uE70F",
+ Margin=new Thickness(0,split?4:0,0,0),Padding=new Thickness(0,split?4:0,0,0),BorderThickness=new Thickness(0,split?1:0,0,0)};
  item.Click+=delegate{action();};target.ContextMenu.Items.Add(item);}
  void removeTab(int x){
  if(visible().Count<=1||!flush())return;
@@ -97,50 +119,63 @@ class Cat:Window {
  if(old==null)groups.Add(name);
  else{
  foreach(var j in jobs.Where(j=>category(j)==old).ToList())j.group=name??"未分组";
- if(name==null)groups.Remove(old);else groups[groups.IndexOf(old)]=name;
+ if(name==null){groups.Remove(old);captions.Remove(old);saveNames();}else groups[groups.IndexOf(old)]=name;
  save();}
  put("groups.json",json.Serialize(groups));show(0);}
  void removeGroup(string g){
  int n=jobs.Count(j=>category(j)==g);
- if(n>0&&!confirm("删除分组？",n+" 条任务将移至未分组，提醒和完成记录保留。将删除的分组为「"+g+"」。","取消","删除分组"))return;
+ if(n>0&&!confirm("删除分组？",n+" 条任务将移至「"+caption("未分组")+"」，提醒和完成记录保留。将删除的分组为「"+caption(g)+"」。","取消","删除分组"))return;
  changeGroup(g,null);}
  void groupEditor(string old){
  editing=true;body.Children.Clear();scroll.ScrollToTop();
  label(body,old==null?"新建分组":"重命名分组",18);
- var input=box(body,old??"",40);input.MaxLength=12;
+ var input=box(body,old==null?"":caption(old),40);input.MaxLength=12;
  Action apply=delegate{string name=input.Text.Trim();
- if(name==""||name=="完成"||name=="未分组"||(name!=old&&groups.Contains(name))){status.Text="请输入不同的分组名称，完成和未分组为系统保留名称";return;}
- changeGroup(old,name);};
+ if(name==""||groups.Concat(new[]{"未分组","完成"}).Any(id=>id!=old&&caption(id)==name)){status.Text="请输入不重复的分组名称";return;}
+ if(old!=null){captions[old]=name;saveNames();show(0);}
+ else{string id=name;if(groups.Contains(id)||id=="完成"||id=="未分组")id=Guid.NewGuid().ToString("N");
+ captions[id]=name;saveNames();changeGroup(null,id);}};
  var r=row(body);btn(r,"保存",apply,true);btn(r,"取消",()=>show(0));
  input.KeyDown+=(o,e)=>{if(e.Key==Key.Enter)apply();};input.Focus();input.SelectAll();}
  void addTo(string g){edit(new Job{group=g,kind=g=="每日"||g=="截止"?g:"贯穿"});}
  void deleteTask(Job j){if(confirm("删除这条任务？","任务及其完成记录将一起删除。","取消","删除任务")){jobs.Remove(j);save();show(0);}}
+ static CheckBox taskLine(StackPanel card,string line,bool main,bool marked,Action click){
+ var row=new DockPanel{Margin=new Thickness(0,4,0,4)};
+ card.Children.Add(row);
+ var check=new CheckBox{IsChecked=marked,Width=21,VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(0,3,0,0)};
+ row.Children.Add(check);
+ var text=label(row,line.TrimStart(),main?14:13,main?"#294942":"#46615C");
+ text.Margin=new Thickness(0);text.LineHeight=20;text.Cursor=Cursors.Hand;
+ if(main)text.FontWeight=FontWeights.SemiBold;
+ text.MouseLeftButtonUp+=delegate{if(!main)check.IsChecked=check.IsChecked!=true;click();};
+ return check;}
  void tasks(){
  var bar=row(body);btn(bar,"＋ 新任务",()=>edit(new Job()),true);btn(bar,"＋ 分组",()=>groupEditor(null));btn(bar,"完成记录",history);
- label(body,DateTime.Now.ToString("M 月 d 日   dddd")+"    ·    右键分组或任务可管理",13,"#51696E");
+ label(body,DateTime.Now.ToString("M 月 d 日   dddd")+"    ·    点击分组名改名，右键管理",13,"#51696E");
  foreach(string k in groups.Concat(new[]{"未分组","完成"})){
  var list=jobs.Where(j=>k=="完成"?done(j):category(j)==k&&!done(j)).OrderBy(j=>due(j).Trim()==""?"9999":due(j)).ToList();
  if(list.Count==0&&(k=="完成"||k=="未分组"))continue;
- var group=row(body);group.Margin=new Thickness(2,10,0,2);group.Children.Add(new Border{Background=ink(k=="贯穿"?"#7C9559":k=="每日"?"#DEB956":k=="截止"?"#779EBD":"#90AC7C"),Width=6,Height=17,CornerRadius=new CornerRadius(3)});label(group,k+"    "+list.Count,15).FontWeight=FontWeights.SemiBold;
+ var group=row(body);group.Margin=new Thickness(2,10,0,2);group.Children.Add(new Border{Background=ink(k=="贯穿"?"#7C9559":k=="每日"?"#DEB956":k=="截止"?"#779EBD":"#90AC7C"),Width=6,Height=17,CornerRadius=new CornerRadius(3)});var heading=label(group,caption(k)+"    "+list.Count,15);heading.FontWeight=FontWeights.SemiBold;heading.Cursor=Cursors.Hand;heading.ToolTip="点击改名";heading.MaxWidth=240;heading.MouseLeftButtonUp+=delegate{groupEditor(k);};
+ if(k!="完成")menu(group,"添加任务",()=>addTo(k));
+ menu(group,"重命名",()=>groupEditor(k));
  group.Background=Brushes.Transparent;
  if(k!="完成"){
  btn(group,"＋ 任务",()=>addTo(k));
  if(k!="未分组"){
- menu(group,"添加任务",()=>addTo(k));menu(group,"重命名",()=>groupEditor(k));menu(group,"删除分组",()=>removeGroup(k));}}
+ menu(group,"删除分组",()=>removeGroup(k));}}
  foreach(var j in list){
  var card=new StackPanel{Margin=new Thickness(10,8,10,8)};
  body.Children.Add(new Border{Background=Brushes.White,CornerRadius=new CornerRadius(12),Child=card,Margin=new Thickness(2,3,2,4)});
  card.Background=Brushes.Transparent;menu(card,"编辑任务",()=>edit(j));menu(card,"删除任务",()=>deleteTask(j));
  var lines=j.title.Replace("\r","").Split('\n');
- var top=new DockPanel();card.Children.Add(top);
- var c=new CheckBox{IsChecked=done(j),VerticalAlignment=VerticalAlignment.Center,IsEnabled=active(j)};top.Children.Add(c);
+ var c=taskLine(card,lines[0],true,done(j),()=>edit(j));c.IsEnabled=active(j);
  c.Click+=delegate{if(done(j))j.done=String.Join(",",j.done.Split(',').Where(x=>x!=Today()&&j.kind=="每日"));else j.done=(j.done+","+Today()).Trim(',');save();show(0);};
- var t=label(top,lines[0],14);t.Cursor=Cursors.Hand;t.MouseLeftButtonUp+=delegate{edit(j);};
  for(int i=1;i<lines.Length;i++){int n=i;if(lines[n].Trim()=="")continue;
- var sub=new CheckBox{Margin=new Thickness(21,4,2,4),IsChecked=j.checks.Contains(n),Content=new TextBlock{Text=lines[n],Width=298,TextWrapping=TextWrapping.Wrap,FontSize=13,Foreground=ink("#46615C")}};
- sub.Click+=delegate{if(!j.checks.Remove(n))j.checks.Add(n);save();};card.Children.Add(sub);}
+ Action toggle=delegate{if(!j.checks.Remove(n))j.checks.Add(n);save();};
+ var sub=taskLine(card,lines[n],false,j.checks.Contains(n),toggle);
+ sub.Click+=delegate{toggle();};}
  string info=(j.start==""?"":j.start+" 至 ")+j.end+" "+j.time;
- if(info.Trim()!="")label(card,info+(active(j)?"":"  · 非执行期"),12,"#837263");
+ if(info.Trim()!="")label(card,info+(active(j)?"":"  · 非执行期"),12,"#837263").Margin=new Thickness(21,4,0,4);
  }}}
  void history(){editing=true;body.Children.Clear();btn(body,"‹ 返回",()=>show(0));
  foreach(var x in jobs.SelectMany(j=>j.done.Split(',').Where(s=>s!="").Select(s=>new{date=s,title=j.title})).OrderByDescending(x=>x.date))label(body,x.date+"   "+x.title);}
@@ -197,7 +232,7 @@ class Cat:Window {
  var hint=label(bar,"首行写标题，换行添加子任务",12,"#576F76");hint.VerticalAlignment=VerticalAlignment.Center;
  var area=paper(body);var title=box(area,j.title,78);title.BorderThickness=new Thickness(0);title.Background=Brushes.Transparent;title.Padding=new Thickness(2);title.FocusVisualStyle=null;title.Margin=new Thickness(2);
  var opts=paper(body);string selected=category(j),k=j.kind,a=j.start,b=j.end,h=j.time;
- choices(opts,"分组",groups.Concat(new[]{"未分组"}).ToArray(),selected,v=>selected=v);
+ var ids=groups.Concat(new[]{"未分组"}).ToArray();choices(opts,"分组",ids.Select(caption).ToArray(),caption(selected),v=>selected=ids.Single(id=>caption(id)==v));
  opts.Children.Add(new Border{Height=1,Background=ink("#E8EFE9"),Margin=new Thickness(5,2,5,2)});
  Action refresh=null;
  choices(opts,"规则",new[]{"长期进行","每日重复","限时完成"},k=="每日"?"每日重复":k=="截止"?"限时完成":"长期进行",v=>{k=v=="每日重复"?"每日":v=="限时完成"?"截止":"贯穿";refresh();});
@@ -410,6 +445,7 @@ class Cat:Window {
  }
  Cat(){
  if(File.Exists(file("pages.json")))sheets=json.Deserialize<List<Sheet>>(read("pages.json"));page=visible()[0];
+ if(File.Exists(file("group-names.json")))captions=json.Deserialize<Dictionary<string,string>>(read("group-names.json"));
  if(File.Exists(file("groups.json")))groups=json.Deserialize<List<string>>(read("groups.json"));
  import();if(File.Exists(file("jobs.json"))&&File.GetLastWriteTime(file("jobs.json")).Date<DateTime.Today){foreach(var j in jobs.Where(x=>x.kind=="每日"))j.checks.Clear();save();}WindowStyle=WindowStyle.None;AllowsTransparency=true;Background=Brushes.Transparent;Topmost=true;ShowInTaskbar=false;ResizeMode=ResizeMode.NoResize;Width=82;Height=84;Title="喵记";
  var area=SystemParameters.WorkArea;Left=area.Right-112;Top=area.Bottom-175;
@@ -476,14 +512,3 @@ class Cat:Window {
 
  app.Run(c);}catch(Exception){MessageBox.Show("喵记运行异常，请检查数据目录。");}}}
 }
-
-
-
-
-
-
-
-
-
-
-
