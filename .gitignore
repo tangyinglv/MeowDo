@@ -1,0 +1,6 @@
+*
+!/.gitignore
+!/README.md
+!/MeowDo.cs
+!/Kitten.png
+!/build.ps1
