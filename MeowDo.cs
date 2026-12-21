@@ -107,7 +107,7 @@ class Cat:Window {
  bool danger=title.StartsWith("删除"),split=danger&&target.ContextMenu.Items.Count>0;
  var item=new MenuItem{Header=title,IsEnabled=enabled,Template=menuRow,FocusVisualStyle=null,Cursor=Cursors.Hand,
  Foreground=ink(danger?"#A34D41":"#304E42"),Background=ink(danger?"#FAEDE7":"#E6F0DD"),
- Tag=danger?"\uE74D":title=="添加任务"?"\uE710":"\uE70F",
+ Tag=title=="复制"?"\uE8C8":title=="粘贴"?"\uE77F":title=="剪切"?"\uE8C6":title=="全选"?"\uE8B3":danger?"\uE74D":title=="添加任务"?"\uE710":"\uE70F",
  Margin=new Thickness(0,split?4:0,0,0),Padding=new Thickness(0,split?4:0,0,0),BorderThickness=new Thickness(0,split?1:0,0,0)};
  item.Click+=delegate{action();};target.ContextMenu.Items.Add(item);}
  void removeTab(int x){
@@ -321,7 +321,7 @@ class Cat:Window {
  void doc(string content){
  body.Children.Clear();var bar=row(body);
  if(page!=2){btn(bar,"＋ 插入日期",delegate{note.SelectedText="\r\n"+DateTime.Now.ToString("yyyy-MM-dd HH:mm")+"   \r\n";note.CaretIndex=note.SelectionStart+note.SelectionLength;note.Focus();});}
- else btn(bar,"立即锁定",()=>show(2),true);
+ else {btn(bar,"立即锁定",()=>show(2),true);btn(bar,"修改口令",changePin);}
  btn(bar,"保存",()=>flush());
  var paper=new StackPanel();
  body.Children.Add(new Border{Background=ink("#FFFDF8"),CornerRadius=new CornerRadius(16),Child=paper,Padding=new Thickness(12),Margin=new Thickness(3,10,3,0)});
@@ -330,17 +330,55 @@ class Cat:Window {
  paper.Children.Add(new Border{Height=2,Background=ink("#BDBB55"),Width=38,HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(5,6,0,8)});
  note=box(paper,content,(int)Math.Max(180,panel.Height-312),page==2);
  note.Background=Brushes.Transparent;note.BorderThickness=new Thickness(0);note.FocusVisualStyle=null;note.Padding=new Thickness(0,3,0,3);note.FontSize=15;TextBlock.SetLineHeight(note,25);note.SelectionBrush=ink("#779EBD");
-  if(page==2){note.ContextMenu=null;note.AllowDrop=false;DataObject.AddCopyingHandler(note,(o,e)=>e.CancelCommand());}
+  if(page==2){
+ note.AllowDrop=false;
+ DataObject.AddCopyingHandler(note,(o,e)=>{
+ if(e.IsDragDrop){e.CancelCommand();return;}
+ e.DataObject.SetData("ExcludeClipboardContentFromMonitorProcessing",new MemoryStream(new byte[]{1}),false);
+ touch=DateTime.Now;
+ });
+ note.PreviewMouseDown+=delegate{touch=DateTime.Now;};
+ }
+ var editor=note;
+ menu(editor,"复制",()=>editor.Copy());
+ menu(editor,"粘贴",()=>editor.Paste());
+ menu(editor,"剪切",()=>editor.Cut());
+ menu(editor,"全选",()=>editor.SelectAll());
  note.TextChanged+=delegate{dirty=true;touch=DateTime.Now;status.Text="正在编辑";};note.Focus();}
+ static bool validPin(string pin){return Regex.IsMatch(pin,@"\A[0-9]{6}\z");}
+ void changePin(){
+ if(key==null||!flush())return;
+ touch=DateTime.Now;
+ var p=overlay();label(p,"设置 6 位数字口令",18);
+ label(p,"仅修改私人文档的解锁口令。请避开生日和连续数字。",13);
+ var first=new PasswordBox{Margin=new Thickness(5),Padding=new Thickness(8)};
+ var second=new PasswordBox{Margin=new Thickness(5),Padding=new Thickness(8)};
+ p.Children.Add(first);label(p,"再次输入新口令",13);p.Children.Add(second);
+ var msg=label(p,"",13,"#994734");
+ Action apply=delegate{
+ if(!validPin(first.Password)||first.Password!=second.Password){msg.Text="请两次输入相同的 6 位数字";return;}
+ if(key==null||page!=2||note==null)return;
+ byte[] next=new byte[16],newKey=null;
+ try{
+ using(var rng=RandomNumberGenerator.Create())rng.GetBytes(next);
+ newKey=derive(first.Password,next);
+ string encrypted=sealDoc(note.Text,next,newKey);
+ if(openDoc(Convert.FromBase64String(encrypted),newKey)!=note.Text)throw new CryptographicException();
+ put("vault.bin",encrypted);
+ }catch{if(newKey!=null)Array.Clear(newKey,0,newKey.Length);msg.Text="保存失败，原口令未变";return;}
+ first.Clear();second.Clear();Array.Clear(key,0,key.Length);salt=next;key=newKey;dirty=false;touch=DateTime.Now;
+ dismiss();status.Text="已更新口令，下次用 6 位数字解锁";note.Focus();};
+ var r=row(p);btn(r,"保存新口令",apply,true);btn(r,"取消",dismiss);
+ second.KeyDown+=(o,e)=>{if(e.Key==Key.Enter)apply();};first.Focus();}
  void vault(){
  bool fresh=!File.Exists(file("vault.bin"));
- label(body,fresh?"设置私人文档口令":"私人文档已锁定",21);
- label(body,"整页纯文字，可自由分段。仅限当前 Windows 账户。忘记口令或丢失账户密钥将无法恢复。",13);
+ label(body,fresh?"设置 6 位数字口令":"私人文档已锁定",21);
+ label(body,fresh?"仅限当前 Windows 账户，忘记口令无法恢复。":"请输入现有口令。解锁后可点「修改口令」改用 6 位数字。",13);
  var pw=new PasswordBox{Margin=new Thickness(5),Padding=new Thickness(8)};body.Children.Add(pw);
  var again=new PasswordBox{Margin=new Thickness(5),Padding=new Thickness(8)};
- if(fresh){label(body,"再次输入口令（至少 12 个字符）",13);body.Children.Add(again);}
+ if(fresh){label(body,"再次输入 6 位数字",13);body.Children.Add(again);}
  Action unlock=delegate{
- if(fresh&&(pw.Password.Length<12||pw.Password!=again.Password)){status.Text="请确认长度与两次输入一致";return;}
+ if(fresh&&(!validPin(pw.Password)||pw.Password!=again.Password)){status.Text="请两次输入相同的 6 位数字";return;}
  try{
  var b=fresh?new byte[16]:Convert.FromBase64String(read("vault.bin"));
  if(fresh)using(var rng=RandomNumberGenerator.Create())rng.GetBytes(b);
