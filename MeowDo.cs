@@ -1,5 +1,6 @@
 ﻿using System;
 using System.IO;
+using System.Windows.Media.Imaging;
 using System.Linq;
 using System.Text;
 using System.Security.Cryptography;
@@ -14,8 +15,11 @@ using System.Web.Script.Serialization;
 using System.Text.RegularExpressions;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
+[assembly:System.Reflection.AssemblyTitle("喵记")]
+[assembly:System.Reflection.AssemblyProduct("喵记")]
 class PrivateBox:TextBox {protected override AutomationPeer OnCreateAutomationPeer(){return null;}}
 public class Job {
+ public List<string> pictures=new List<string>();
  public string group;
  public string title="",start="",end="",time="",kind="截止",done="",alert="";
  public List<int> checks=new List<int>();
@@ -75,17 +79,41 @@ class Cat:Window {
  }
  bool confirm(string title,string detail,string cancel,string action){return confirmation(panel,title,detail,cancel,action).ShowDialog()==true;}
  bool discardChanges(){return confirm("放弃本次修改？","离开后，未保存的任务修改将丢失。","继续编辑","放弃修改");}
- void save(){put("jobs.json",json.Serialize(jobs));}
- void import(){
- if(File.Exists(file("jobs.json"))){jobs=json.Deserialize<List<Job>>(read("jobs.json"));return;}
- save();}
+ string typeAt(int i){return sheets[i].Kind??(i==0?"任务":i==1?"分块":i==2?"密码":"笔记");}
+ string kindNow {get{return typeAt(page);}}
+ string scoped(int i,string name){return (i<3?"":"page-"+i+"-")+name;}
+ string vaultFile(){return scoped(page,"vault.bin");}
+ string blockFile(){return scoped(page,"ideas.json");}
+ class TaskData{
+ public List<Job> tasks=new List<Job>();
+ public List<string> names=new List<string>{"贯穿","每日","截止"};
+ public Dictionary<string,string> labels=new Dictionary<string,string>();}
+ Dictionary<int,TaskData> allTasks=new Dictionary<int,TaskData>();
+ TaskData loadTasks(int i){
+ TaskData t;if(allTasks.TryGetValue(i,out t))return t;
+ t=new TaskData();var f=scoped(i,"jobs.json");
+ if(File.Exists(file(f)))t.tasks=json.Deserialize<List<Job>>(read(f));
+ var g=scoped(i,"groups.json");if(File.Exists(file(g)))t.names=json.Deserialize<List<string>>(read(g));
+ var c=scoped(i,"group-names.json");if(File.Exists(file(c)))t.labels=json.Deserialize<Dictionary<string,string>>(read(c));
+ if(File.Exists(file(f))&&File.GetLastWriteTime(file(f)).Date<DateTime.Today){
+ foreach(var job in t.tasks.Where(x=>x.kind=="每日"))job.checks.Clear();put(f,json.Serialize(t.tasks));}
+ allTasks[i]=t;return t;}
+ void save(){put(scoped(page,"jobs.json"),json.Serialize(jobs));}
+ void selectTasks(){var t=loadTasks(page);jobs=t.tasks;groups=t.names;captions=t.labels;}
+ public class DocumentParts{public string Text;public List<Idea> Cards;}
+ const string marker="\u0001MeowDoBlocks1\n";
+ string secret(){return ideas.Count==0&&!note.Text.StartsWith(marker,StringComparison.Ordinal)?note.Text:marker+json.Serialize(new DocumentParts{Text=note.Text,Cards=ideas});}
+ void openSecret(string s){
+ ideas=new List<Idea>();
+ if(s.StartsWith(marker,StringComparison.Ordinal)){var parts=json.Deserialize<DocumentParts>(s.Substring(marker.Length));ideas=parts.Cards;s=parts.Text;}
+ doc(s);}
  static bool done(Job j){return j.kind=="每日"?j.done.Split(',').Contains(Today()):j.done!="";}
  static string due(Job j){return (j.kind=="每日"?Today():j.end)+" "+j.time;}
  static bool active(Job j){return j.kind!="每日"||(String.CompareOrdinal(j.start,Today())<=0&&String.CompareOrdinal(j.end,Today())>=0);}
  List<string> groups=new List<string>{"贯穿","每日","截止"};
  Dictionary<string,string> captions=new Dictionary<string,string>();
  string caption(string id){return captions.ContainsKey(id)?captions[id]:id;}
- void saveNames(){put("group-names.json",json.Serialize(captions));}
+ void saveNames(){put(scoped(page,"group-names.json"),json.Serialize(captions));}
  string category(Job j){var g=j.group??j.kind;return groups.Contains(g)?g:"未分组";}
  static ControlTemplate menuFrame=(ControlTemplate)XamlReader.Parse(@"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='ContextMenu'>
  <Border Margin='10,8,10,13' Background='#FFFEFA' BorderBrush='#DDE6D7' BorderThickness='1' CornerRadius='16' Padding='6' Width='158'>
@@ -121,7 +149,7 @@ class Cat:Window {
  foreach(var j in jobs.Where(j=>category(j)==old).ToList())j.group=name??"未分组";
  if(name==null){groups.Remove(old);captions.Remove(old);saveNames();}else groups[groups.IndexOf(old)]=name;
  save();}
- put("groups.json",json.Serialize(groups));show(0);}
+ put(scoped(page,"groups.json"),json.Serialize(groups));show(page);}
  void removeGroup(string g){
  int n=jobs.Count(j=>category(j)==g);
  if(n>0&&!confirm("删除分组？",n+" 条任务将移至「"+caption("未分组")+"」，提醒和完成记录保留。将删除的分组为「"+caption(g)+"」。","取消","删除分组"))return;
@@ -132,13 +160,13 @@ class Cat:Window {
  var input=box(body,old==null?"":caption(old),40);input.MaxLength=12;
  Action apply=delegate{string name=input.Text.Trim();
  if(name==""||groups.Concat(new[]{"未分组","完成"}).Any(id=>id!=old&&caption(id)==name)){status.Text="请输入不重复的分组名称";return;}
- if(old!=null){captions[old]=name;saveNames();show(0);}
+ if(old!=null){captions[old]=name;saveNames();show(page);}
  else{string id=name;if(groups.Contains(id)||id=="完成"||id=="未分组")id=Guid.NewGuid().ToString("N");
  captions[id]=name;saveNames();changeGroup(null,id);}};
- var r=row(body);btn(r,"保存",apply,true);btn(r,"取消",()=>show(0));
+ var r=row(body);btn(r,"保存",apply,true);btn(r,"取消",()=>show(page));
  input.KeyDown+=(o,e)=>{if(e.Key==Key.Enter)apply();};input.Focus();input.SelectAll();}
  void addTo(string g){edit(new Job{group=g,kind=g=="每日"||g=="截止"?g:"贯穿"});}
- void deleteTask(Job j){if(confirm("删除这条任务？","任务及其完成记录将一起删除。","取消","删除任务")){jobs.Remove(j);save();show(0);}}
+ void deleteTask(Job j){if(confirm("删除这条任务？","任务及其完成记录将一起删除。","取消","删除任务")){jobs.Remove(j);save();show(page);}}
  static CheckBox taskLine(StackPanel card,string line,bool main,bool marked,Action click){
  var row=new DockPanel{Margin=new Thickness(0,4,0,4)};
  card.Children.Add(row);
@@ -151,7 +179,7 @@ class Cat:Window {
  return check;}
  void tasks(){
  var bar=row(body);btn(bar,"＋ 新任务",()=>edit(new Job()),true);btn(bar,"＋ 分组",()=>groupEditor(null));btn(bar,"完成记录",history);
- label(body,DateTime.Now.ToString("M 月 d 日   dddd")+"    ·    点击分组名改名，右键管理",13,"#51696E");
+ label(body,DateTime.Now.ToString("M/d dddd")+"    ·    点击分组名改名，右键管理",13,"#51696E");
  foreach(string k in groups.Concat(new[]{"未分组","完成"})){
  var list=jobs.Where(j=>k=="完成"?done(j):category(j)==k&&!done(j)).OrderBy(j=>due(j).Trim()==""?"9999":due(j)).ToList();
  if(list.Count==0&&(k=="完成"||k=="未分组"))continue;
@@ -169,15 +197,16 @@ class Cat:Window {
  card.Background=Brushes.Transparent;menu(card,"编辑任务",()=>edit(j));menu(card,"删除任务",()=>deleteTask(j));
  var lines=j.title.Replace("\r","").Split('\n');
  var c=taskLine(card,lines[0],true,done(j),()=>edit(j));c.IsEnabled=active(j);
- c.Click+=delegate{if(done(j))j.done=String.Join(",",j.done.Split(',').Where(x=>x!=Today()&&j.kind=="每日"));else j.done=(j.done+","+Today()).Trim(',');save();show(0);};
+ c.Click+=delegate{if(done(j))j.done=String.Join(",",j.done.Split(',').Where(x=>x!=Today()&&j.kind=="每日"));else j.done=(j.done+","+Today()).Trim(',');save();show(page);};
  for(int i=1;i<lines.Length;i++){int n=i;if(lines[n].Trim()=="")continue;
  Action toggle=delegate{if(!j.checks.Remove(n))j.checks.Add(n);save();};
  var sub=taskLine(card,lines[n],false,j.checks.Contains(n),toggle);
  sub.Click+=delegate{toggle();};}
+ if(j.pictures.Count>0){var galleryPanel=new StackPanel();card.Children.Add(galleryPanel);gallery(galleryPanel,j.pictures,null);}
  string info=(j.start==""?"":j.start+" 至 ")+j.end+" "+j.time;
  if(info.Trim()!="")label(card,info+(active(j)?"":"  · 非执行期"),12,"#837263").Margin=new Thickness(21,4,0,4);
  }}}
- void history(){editing=true;body.Children.Clear();btn(body,"‹ 返回",()=>show(0));
+ void history(){editing=true;body.Children.Clear();btn(body,"‹ 返回",()=>show(page));
  foreach(var x in jobs.SelectMany(j=>j.done.Split(',').Where(s=>s!="").Select(s=>new{date=s,title=j.title})).OrderByDescending(x=>x.date))label(body,x.date+"   "+x.title);}
  Grid surface; Border shade;
  void dismiss(){if(shade!=null){surface.Children.Remove(shade);shade=null;}}
@@ -231,6 +260,8 @@ class Cat:Window {
  var bar=row(body);var h1=label(bar,jobs.Contains(j)?"编辑任务":"新建任务",18);h1.FontWeight=FontWeights.SemiBold;
  var hint=label(bar,"首行写标题，换行添加子任务",12,"#576F76");hint.VerticalAlignment=VerticalAlignment.Center;
  var area=paper(body);var title=box(area,j.title,78);title.BorderThickness=new Thickness(0);title.Background=Brushes.Transparent;title.Padding=new Thickness(2);title.FocusVisualStyle=null;title.Margin=new Thickness(2);
+ var draftPics=new List<string>(j.pictures);
+ var addPic=attach(title,area,draftPics,true);pasteButton(bar,addPic);menu(title,"粘贴",()=>{if(!pastePicture(addPic))title.Paste();});menu(title,"复制",()=>title.Copy());
  var opts=paper(body);string selected=category(j),k=j.kind,a=j.start,b=j.end,h=j.time;
  var ids=groups.Concat(new[]{"未分组"}).ToArray();choices(opts,"分组",ids.Select(caption).ToArray(),caption(selected),v=>selected=ids.Single(id=>caption(id)==v));
  opts.Children.Add(new Border{Height=1,Background=ink("#E8EFE9"),Margin=new Thickness(5,2,5,2)});
@@ -256,81 +287,152 @@ class Cat:Window {
  if(k=="每日"&&(a==""||b==""||h=="")){status.Text="每日任务需要开始日期、结束日期和提醒时间";return;}
  if((k=="截止"||h!="")&&b==""){status.Text="请选择结束或截止日期";return;}
  if(j.title!=title.Text.Trim())j.checks.Clear();
- j.group=selected;j.title=title.Text.Trim();j.kind=k;j.start=a;j.end=b;j.time=h;j.alert="";
- if(!jobs.Contains(j))jobs.Add(j);save();show(0);},true);
- submit.Width=140;submit.Height=35;btn(r,"取消",()=>show(0));if(jobs.Contains(j))btn(r,"删除",delegate{if(confirm("删除这条任务？","任务及其完成记录将一起删除。","取消","删除任务")){jobs.Remove(j);save();show(0);}});
+ j.pictures=draftPics;j.group=selected;j.title=title.Text.Trim();j.kind=k;j.start=a;j.end=b;j.time=h;j.alert="";
+ if(!jobs.Contains(j))jobs.Add(j);save();show(page);},true);
+ submit.Width=140;submit.Height=35;btn(r,"取消",()=>show(page));if(jobs.Contains(j))btn(r,"删除",delegate{if(confirm("删除这条任务？","任务及其完成记录将一起删除。","取消","删除任务")){jobs.Remove(j);save();show(page);}});
  title.Focus();}
 
- public class Idea {public string stamp="",text="";public bool pinned;}
+ public class Idea {public List<string> pictures=new List<string>();public string stamp="",text="";public bool pinned;}
  List<Idea> ideas;
 
- void ideaBoard(Idea focus=null){
- if(ideas==null){
+ StackPanel blocks;
+ bool loadBlocks(){
  try{
- if(File.Exists(file("ideas.json")))ideas=json.Deserialize<List<Idea>>(read("ideas.json"));
+ if(File.Exists(file(blockFile())))ideas=json.Deserialize<List<Idea>>(read(blockFile()));
  else{
- string old=read("ideas.txt");ideas=new List<Idea>();
+ string old=page==1?read("ideas.txt"):"";ideas=new List<Idea>();
  if(!String.IsNullOrWhiteSpace(old))ideas.Add(new Idea{stamp="原有笔记",text=old});}
- if(ideas==null||ideas.Any(x=>x==null))throw new InvalidDataException();
- }catch{ideas=null;status.Text="灵感读取失败，原文件已保留";return;}}
- body.Children.Clear();
+ if(ideas==null||ideas.Any(x=>x==null))throw new InvalidDataException();return true;
+ }catch{ideas=null;status.Text="分块读取失败，原文件已保留";return false;}}
+ void addBlock(){
+ var item=new Idea{stamp=DateTime.Now.ToString("yyyy.MM.dd   HH:mm")};
+ ideas.Insert(0,item);dirty=true;renderBlocks(item);flush();}
+ void ideaBoard(){
+ if(!loadBlocks())return;
+ blocks=new StackPanel();body.Children.Add(blocks);renderBlocks(null);}
+ void renderBlocks(Idea focus){
+ blocks.Children.Clear();
+ if(kindNow=="分块"){
  var top=new DockPanel{Margin=new Thickness(2,2,2,8)};
- body.Children.Add(top);
- var add=btn(top,"＋ 新灵感",delegate{
- var entry=new Idea{stamp=DateTime.Now.ToString("yyyy.MM.dd   HH:mm")};ideas.Insert(0,entry);dirty=true;ideaBoard(entry);},true);
- DockPanel.SetDock(add,Dock.Right);
- var heading=label(top,sheets[1].Name+"   ·   "+ideas.Count,17);heading.FontWeight=FontWeights.SemiBold;
- if(ideas.Count==0){
- var empty=paper(body);
- label(empty,"刚读到什么有意思的地方？",15).Margin=new Thickness(7,16,7,5);
- label(empty,"点「＋ 新灵感」，把一个想法记在一张卡片里。",13,"#546D77").Margin=new Thickness(7,6,7,18);
- }
+ blocks.Children.Add(top);
+ var add=btn(top,page==1?"＋ 新灵感":"＋ 分块",addBlock,true);
+ DockPanel.SetDock(add,Dock.Right);var pasteRow=row(top);DockPanel.SetDock(pasteRow,Dock.Right);pasteButton(pasteRow,pictureBlock);
+ var heading=label(top,sheets[page].Name+"   ·   "+ideas.Count,17);heading.FontWeight=FontWeights.SemiBold;
+ if(ideas.Count==0){var empty=paper(blocks);label(empty,"点击上方的 ＋，开始记录第一张卡片。",14);}}
+ else{
+ note.Height=ideas.Count==0?Math.Max(180,panel.Height-312):128;
+ if(ideas.Count>0)label(blocks,"分块   ·   "+ideas.Count,14).FontWeight=FontWeights.SemiBold;}
  int index=0;TextBox target=null;
  foreach(var item in ideas.OrderByDescending(x=>x.pinned)){
- var card=paper(body);
+ var card=paper(blocks);
  var header=new DockPanel();card.Children.Add(header);
  var actions=row(header);DockPanel.SetDock(actions,Dock.Right);
+ Action erase=delegate{ideas.Remove(item);dirty=true;renderBlocks(null);flush();};
  Action remove=delegate{
- if(!String.IsNullOrWhiteSpace(item.text)&&!confirm("删除这条灵感？","只删除这一张卡片，其他灵感会保留。","取消","删除灵感"))return;
- ideas.Remove(item);dirty=true;ideaBoard();flush();};
- var pin=btn(actions,item.pinned?"取消置顶":"置顶",delegate{item.pinned=!item.pinned;dirty=true;ideaBoard();flush();scroll.ScrollToTop();});
+ if(item.pictures.Count==0&&String.IsNullOrWhiteSpace(item.text)){erase();return;}
+ var dialog=overlay();label(dialog,"删除这个分块？",18);label(dialog,"其他内容会保留。",13);
+ var r=row(dialog);btn(r,"取消",dismiss,true);btn(r,"删除",delegate{dismiss();erase();});};
+ var pin=btn(actions,item.pinned?"取消置顶":"置顶",delegate{item.pinned=!item.pinned;dirty=true;renderBlocks(item);flush();});
  if(item.pinned)pin.Background=ink("#F8E8B7");
  var del=btn(actions,"删除",remove);del.Background=Brushes.Transparent;del.Foreground=ink("#806059");
  string accent=item.pinned?"#DEB956":new[]{"#7C9559","#779EBD","#BDBB55"}[index++%3];
  header.Children.Add(new Border{Width=7,Height=15,CornerRadius=new CornerRadius(4),Background=ink(accent),Margin=new Thickness(5,0,4,0)});
  var date=label(header,item.stamp,12,"#526D79");date.VerticalAlignment=VerticalAlignment.Center;
- menu(header,"删除灵感",remove);
+ menu(header,"删除分块",remove);
  var field=new Grid();card.Children.Add(field);
- var hint=label(field,"写下想法、论文线索或想验证的问题…",14,"#78908A");hint.IsHitTestVisible=false;hint.Margin=new Thickness(6,10,0,0);
- var entryBox=box(field,item.text,70);
+ var hint=label(field,page==1?"写下想法、论文线索或想验证的问题…":"在这里记录…",14,"#78908A");hint.IsHitTestVisible=false;hint.Margin=new Thickness(6,10,0,0);
+ var entryBox=box(field,item.text,70,kindNow=="密码");configureEditor(entryBox,attach(entryBox,card,item.pictures,false));
  entryBox.Height=Double.NaN;entryBox.MinHeight=62;entryBox.MaxHeight=265;
  entryBox.Background=Brushes.Transparent;entryBox.FocusVisualStyle=null;entryBox.BorderThickness=new Thickness(0);
  entryBox.Padding=new Thickness(0,3,0,4);entryBox.FontSize=15;TextBlock.SetLineHeight(entryBox,24);
  entryBox.SelectionBrush=ink("#9DBDD2");
  hint.Visibility=entryBox.Text==""?Visibility.Visible:Visibility.Collapsed;
- entryBox.TextChanged+=delegate{item.text=entryBox.Text;hint.Visibility=item.text==""?Visibility.Visible:Visibility.Collapsed;dirty=true;status.Text="正在编辑";};
+ entryBox.TextChanged+=delegate{item.text=entryBox.Text;touch=DateTime.Now;hint.Visibility=item.text==""?Visibility.Visible:Visibility.Collapsed;dirty=true;status.Text="正在编辑";};
  if(item==focus)target=entryBox;
  }
- status.Text="一张卡片一个想法   ·   自动保存到本机";
+ status.Text=kindNow=="密码"?"正文和分块均加密保存":"自动保存到本机";
  if(target!=null){target.Focus();Dispatcher.BeginInvoke(new Action(()=>{if(target.IsLoaded)target.BringIntoView();}),DispatcherPriority.Loaded);}
  }
  bool flush(){
  if(!dirty)return true;
- try{if(page==1)put("ideas.json",json.Serialize(ideas));else if(page!=2)put(docFile(),note.Text);else put("vault.bin",sealDoc(note.Text,salt,key));dirty=false;status.Text="已保存到本机";return true;}
+ try{if(kindNow=="密码")put(vaultFile(),sealDoc(secret(),salt,key));else{
+ if(kindNow=="笔记")put(docFile(),note.Text);
+ if(ideas.Count>0||File.Exists(file(blockFile())))put(blockFile(),json.Serialize(ideas));}dirty=false;status.Text="已保存到本机";return true;}
  catch{status.Text="保存失败，请检查磁盘后重试";return false;}}
+ static string encodeImage(BitmapSource src){
+ var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(src));
+ using(var ms=new MemoryStream()){encoder.Save(ms);return Convert.ToBase64String(ms.ToArray());}}
+ static BitmapImage decodeImage(string value,int size){
+ using(var ms=new MemoryStream(Convert.FromBase64String(value))){
+ var pic=new BitmapImage();pic.BeginInit();pic.CacheOption=BitmapCacheOption.OnLoad;
+ if(size>0)pic.DecodePixelWidth=size;pic.StreamSource=ms;pic.EndInit();pic.Freeze();return pic;}}
+ static DataObject imageData(string value,bool secretPage){
+ var data=new DataObject();var pic=decodeImage(value,0);data.SetImage(pic);
+ data.SetData("PNG",new MemoryStream(Convert.FromBase64String(value)),false);
+ if(secretPage)data.SetData("ExcludeClipboardContentFromMonitorProcessing",new MemoryStream(new byte[]{1}),false);
+ return data;}
+ void copyPicture(string value){
+ try{Clipboard.SetDataObject(imageData(value,kindNow=="密码"),true);status.Text="图片已复制";touch=DateTime.Now;}
+ catch{status.Text="剪贴板繁忙，请重试";}}
+ void gallery(Panel parent,List<string> pictures,Action changed){
+ parent.Children.Clear();
+ foreach(string data in pictures){
+ var preview=new Image{MaxHeight=194,Margin=new Thickness(4),Stretch=Stretch.Uniform,Cursor=Cursors.Hand,ToolTip="点击放大，右键复制"};
+ try{preview.Source=decodeImage(data,680);}catch{label(parent,"图片暂时无法显示");continue;}
+ RenderOptions.SetBitmapScalingMode(preview,BitmapScalingMode.HighQuality);
+ parent.Children.Add(preview);
+ var buttons=row(parent);buttons.HorizontalAlignment=HorizontalAlignment.Right;
+ Action zoom=delegate{
+ var p=overlay();var full=new Image{Source=decodeImage(data,0),Stretch=Stretch.Uniform,Width=290};
+ var view=new ScrollViewer{Content=full,MaxHeight=panel.Height-150,HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+ p.Children.Add(view);var actions=row(p);
+ btn(actions,"缩放",()=>full.Width=full.Width==290?Math.Max(580,full.Source.Width):290);
+ btn(actions,"复制图片",()=>copyPicture(data));btn(actions,"关闭",dismiss,true);};
+ preview.MouseLeftButtonUp+=delegate{zoom();};menu(preview,"复制图片",()=>copyPicture(data));
+ btn(buttons,"查看",zoom);btn(buttons,"复制图片",()=>copyPicture(data));
+ if(changed!=null)btn(buttons,"移除",delegate{
+ var prompt=overlay();label(prompt,"移除这张图片？",17);var line=row(prompt);
+ btn(line,"取消",dismiss,true);btn(line,"移除",delegate{dismiss();pictures.Remove(data);gallery(parent,pictures,changed);changed();});});
+ }}
+ void pictureBlock(string data){
+ var item=new Idea{stamp=DateTime.Now.ToString("yyyy.MM.dd   HH:mm")};item.pictures.Add(data);ideas.Insert(0,item);dirty=true;renderBlocks(item);flush();}
+ bool pastePicture(Action<string> add){
+ try{
+ BitmapSource image=null;
+ if(Clipboard.ContainsData("PNG")){
+ var stream=Clipboard.GetData("PNG") as Stream;
+ if(stream!=null){if(stream.CanSeek)stream.Position=0;image=BitmapFrame.Create(stream,BitmapCreateOptions.PreservePixelFormat,BitmapCacheOption.OnLoad);}}
+ if(image==null&&Clipboard.ContainsImage())image=Clipboard.GetImage();
+ if(image==null)return false;
+ add(encodeImage(image));touch=DateTime.Now;return true;
+ }catch{status.Text="图片粘贴失败，请重新截图后重试";return true;}}
+ void pasteButton(Panel p,Action<string> add){
+ var button=btn(p,"贴图",delegate{if(!pastePicture(add))status.Text="请先截图或复制图片";});button.ToolTip="粘贴剪贴板里的图片（Ctrl + V）";}
+ void pasteKeys(TextBox field,Action<string> add){
+ field.PreviewKeyDown+=(o,e)=>{if(e.Key==Key.V&&Keyboard.Modifiers==ModifierKeys.Control&&shade==null&&pastePicture(add))e.Handled=true;};}
+ Action<string> attach(TextBox field,StackPanel parent,List<string> pictures,bool isTask){
+ var tray=new StackPanel();parent.Children.Add(tray);
+ Action changed=delegate{if(isTask)status.Text="点击保存任务以保留图片";else{dirty=true;flush();}};
+ Action<string> add=data=>{pictures.Add(data);gallery(tray,pictures,changed);changed();tray.BringIntoView();};
+ gallery(tray,pictures,changed);pasteKeys(field,add);return add;}
  void doc(string content){
+ if(kindNow!="密码"&&!loadBlocks())return;
  body.Children.Clear();var bar=row(body);
- if(page!=2){btn(bar,"＋ 插入日期",delegate{note.SelectedText="\r\n"+DateTime.Now.ToString("yyyy-MM-dd HH:mm")+"   \r\n";note.CaretIndex=note.SelectionStart+note.SelectionLength;note.Focus();});}
- else {btn(bar,"立即锁定",()=>show(2),true);btn(bar,"修改口令",changePin);}
- btn(bar,"保存",()=>flush());
+ if(kindNow!="密码"){btn(bar,"＋ 插入日期",delegate{note.SelectedText="\r\n"+DateTime.Now.ToString("yyyy-MM-dd HH:mm")+"   \r\n";note.CaretIndex=note.SelectionStart+note.SelectionLength;note.Focus();});}
+ else {btn(bar,"立即锁定",()=>show(page),true);btn(bar,"修改口令",changePin);}
+ btn(bar,"＋ 分块",addBlock);pasteButton(bar,pictureBlock);btn(bar,"保存",()=>flush());
  var paper=new StackPanel();
  body.Children.Add(new Border{Background=ink("#FFFDF8"),CornerRadius=new CornerRadius(16),Child=paper,Padding=new Thickness(12),Margin=new Thickness(3,10,3,0)});
- var heading=label(paper,page==2?"私人文档":sheets[page].Name,18);heading.FontWeight=FontWeights.SemiBold;
- label(paper,page==2?"离开窗口或闲置 2 分钟后锁定":page==1?"论文线索   ·   疑问   ·   下一步":"自由记录   ·   自动保存",12,"#526D79");
+ var heading=label(paper,kindNow=="密码"?"私人文档":sheets[page].Name,18);heading.FontWeight=FontWeights.SemiBold;
+ label(paper,kindNow=="密码"?"离开窗口或闲置 2 分钟后锁定":kindNow=="分块"?"论文线索   ·   疑问   ·   下一步":"自由记录   ·   自动保存",12,"#526D79");
  paper.Children.Add(new Border{Height=2,Background=ink("#BDBB55"),Width=38,HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(5,6,0,8)});
- note=box(paper,content,(int)Math.Max(180,panel.Height-312),page==2);
+ note=box(paper,content,(int)Math.Max(180,panel.Height-312),kindNow=="密码");
  note.Background=Brushes.Transparent;note.BorderThickness=new Thickness(0);note.FocusVisualStyle=null;note.Padding=new Thickness(0,3,0,3);note.FontSize=15;TextBlock.SetLineHeight(note,25);note.SelectionBrush=ink("#779EBD");
-  if(page==2){
+ pasteKeys(note,pictureBlock);configureEditor(note,pictureBlock);
+ blocks=new StackPanel();body.Children.Add(blocks);renderBlocks(null);
+  note.TextChanged+=delegate{dirty=true;touch=DateTime.Now;status.Text="正在编辑";};note.Focus();}
+ void configureEditor(TextBox note,Action<string> add){
+  if(kindNow=="密码"){
  note.AllowDrop=false;
  DataObject.AddCopyingHandler(note,(o,e)=>{
  if(e.IsDragDrop){e.CancelCommand();return;}
@@ -341,10 +443,10 @@ class Cat:Window {
  }
  var editor=note;
  menu(editor,"复制",()=>editor.Copy());
- menu(editor,"粘贴",()=>editor.Paste());
+ menu(editor,"粘贴",()=>{if(!pastePicture(add))editor.Paste();});
  menu(editor,"剪切",()=>editor.Cut());
  menu(editor,"全选",()=>editor.SelectAll());
- note.TextChanged+=delegate{dirty=true;touch=DateTime.Now;status.Text="正在编辑";};note.Focus();}
+}
  static bool validPin(string pin){return Regex.IsMatch(pin,@"\A[0-9]{6}\z");}
  void changePin(){
  if(key==null||!flush())return;
@@ -357,21 +459,21 @@ class Cat:Window {
  var msg=label(p,"",13,"#994734");
  Action apply=delegate{
  if(!validPin(first.Password)||first.Password!=second.Password){msg.Text="请两次输入相同的 6 位数字";return;}
- if(key==null||page!=2||note==null)return;
+ if(key==null||kindNow!="密码"||note==null)return;
  byte[] next=new byte[16],newKey=null;
  try{
  using(var rng=RandomNumberGenerator.Create())rng.GetBytes(next);
  newKey=derive(first.Password,next);
- string encrypted=sealDoc(note.Text,next,newKey);
- if(openDoc(Convert.FromBase64String(encrypted),newKey)!=note.Text)throw new CryptographicException();
- put("vault.bin",encrypted);
+ string encrypted=sealDoc(secret(),next,newKey);
+ if(openDoc(Convert.FromBase64String(encrypted),newKey)!=secret())throw new CryptographicException();
+ put(vaultFile(),encrypted);
  }catch{if(newKey!=null)Array.Clear(newKey,0,newKey.Length);msg.Text="保存失败，原口令未变";return;}
  first.Clear();second.Clear();Array.Clear(key,0,key.Length);salt=next;key=newKey;dirty=false;touch=DateTime.Now;
  dismiss();status.Text="已更新口令，下次用 6 位数字解锁";note.Focus();};
  var r=row(p);btn(r,"保存新口令",apply,true);btn(r,"取消",dismiss);
  second.KeyDown+=(o,e)=>{if(e.Key==Key.Enter)apply();};first.Focus();}
  void vault(){
- bool fresh=!File.Exists(file("vault.bin"));
+ bool fresh=!File.Exists(file(vaultFile()));
  label(body,fresh?"设置 6 位数字口令":"私人文档已锁定",21);
  label(body,fresh?"仅限当前 Windows 账户，忘记口令无法恢复。":"请输入现有口令。解锁后可点「修改口令」改用 6 位数字。",13);
  var pw=new PasswordBox{Margin=new Thickness(5),Padding=new Thickness(8)};body.Children.Add(pw);
@@ -380,15 +482,15 @@ class Cat:Window {
  Action unlock=delegate{
  if(fresh&&(!validPin(pw.Password)||pw.Password!=again.Password)){status.Text="请两次输入相同的 6 位数字";return;}
  try{
- var b=fresh?new byte[16]:Convert.FromBase64String(read("vault.bin"));
+ var b=fresh?new byte[16]:Convert.FromBase64String(read(vaultFile()));
  if(fresh)using(var rng=RandomNumberGenerator.Create())rng.GetBytes(b);
  salt=b.Take(16).ToArray();var k=derive(pw.Password,salt);pw.Clear();again.Clear();
  string s=fresh?"":openDoc(b,k);
- if(fresh)put("vault.bin",sealDoc("",salt,k));
- key=k;touch=DateTime.Now;status.Text="已解锁";doc(s);
+ if(fresh)put(vaultFile(),sealDoc("",salt,k));
+ key=k;touch=DateTime.Now;status.Text="已解锁";openSecret(s);
  }catch{status.Text="无法解锁，请检查口令、账户或文件";}};
  btn(body,fresh?"创建文档":"解锁",unlock,true);pw.KeyDown+=(o,e)=>{if(e.Key==Key.Enter&&!fresh)unlock();};pw.Focus();}
- public class Sheet{public string Name;public bool Hidden;}
+ public class Sheet{public string Kind;public string Name;public bool Hidden;}
  List<Sheet> sheets=new List<Sheet>{new Sheet{Name="工作"},new Sheet{Name="灵感"},new Sheet{Name="密码"}};
  ScrollViewer strip,scroll;
  List<int> visible(){return Enumerable.Range(0,sheets.Count).Where(i=>!sheets[i].Hidden).ToList();}
@@ -404,17 +506,29 @@ class Cat:Window {
  if(editing&&!managing&&!discardChanges())return;
  if(!flush())return;
  show(page);managing=editing=true;body.Children.Clear();
- label(body,add?"添加笔记页":"管理页签",19).FontWeight=FontWeights.SemiBold;
- label(body,add?"新页为普通本地文档，密码请放在加密页。":"移除只隐藏页签，内容会保留。",13,"#526F78");
- var name=box(body,add?"":sheets[page].Name,40);name.MaxLength=12;
+ label(body,add?"新建主题":"管理页签",19).FontWeight=FontWeights.SemiBold;
+ label(body,add?"给主题取个名字，再选择页面模板。":"移除只隐藏页签，内容会保留。",13,"#526F78");
+ var nameWrap=paper(body);var name=box(nameWrap,add?"":sheets[page].Name,35);name.Background=Brushes.Transparent;name.BorderThickness=new Thickness(0);name.FocusVisualStyle=null;name.Margin=new Thickness(1);name.MaxLength=12;
+ string template="笔记";
+ if(add){
+ var options=paper(body);label(options,"页面模板",15).FontWeight=FontWeights.SemiBold;
+ var tiles=new System.Windows.Controls.Primitives.UniformGrid{Columns=2};options.Children.Add(tiles);
+ Action repaint=delegate{foreach(Button tile in tiles.Children){
+ bool on=template==(string)tile.Tag;tile.Background=ink(on?"#526E43":"#EAF2F6");tile.Foreground=ink(on?"White":"#315568");}};
+ foreach(var spec in new[]{"任务|分组、截止与提醒","密码|独立口令，加密保存","笔记|整页书写，可加分块","分块|一条想法一张卡片"}){
+ var fields=spec.Split('|');string id=fields[0];
+ var tile=btn(tiles,"",()=>{template=id;repaint();});tile.Tag=id;tile.Height=74;
+ var inner=new StackPanel();inner.Children.Add(new TextBlock{Text=id+"页",FontSize=16,FontWeight=FontWeights.SemiBold});
+ inner.Children.Add(new TextBlock{Text=fields[1],FontSize=12,Margin=new Thickness(0,5,0,0)});tile.Content=inner;}
+ repaint();label(options,"仅密码页加密。每个主题单独保存内容。",12,"#526D79");}
  var r=row(body);
  Action apply=delegate{
  string s=name.Text.Trim();
  if(s==""||sheets.Where((t,i)=>add||i!=page).Any(t=>t.Name==s)){status.Text="请输入不重复的名称";return;}
- if(add){sheets.Add(new Sheet{Name=s});persist(sheets.Count-1);}
+ if(add){sheets.Add(new Sheet{Name=s,Kind=template});persist(sheets.Count-1);}
  else{sheets[page].Name=s;persist(page);}
  };
- btn(r,add?"添加":"改名",apply,true);
+ var create=btn(r,add?"添加主题":"改名",apply,true);if(add){create.Width=132;create.Height=34;status.Text="选好模板后，输入名称即可添加";}
  if(!add&&visible().Count>1)btn(r,"移除此页",delegate{sheets[page].Hidden=true;persist(visible()[0]);});
  btn(r,"取消",()=>show(page));
  if(!add){
@@ -422,7 +536,7 @@ class Cat:Window {
  for(int i=0;i<sheets.Count;i++){
  int x=i;var line=row(body);
  var t=label(line,sheets[x].Name,14);t.Width=177;
- label(line,x==2?"加密":x==0?"任务":"笔记",12,"#567279");
+ label(line,typeAt(x),12,"#567279");
  if(sheets[x].Hidden)btn(line,"恢复",delegate{sheets[x].Hidden=false;persist(x);});
  else btn(line,"打开",()=>show(x));}}
  name.KeyDown+=(o,e)=>{if(e.Key==Key.Enter)apply();};name.Focus();name.SelectAll();}
@@ -467,37 +581,39 @@ class Cat:Window {
  dismiss();
  if(!flush())return;
  if(key!=null){Array.Clear(key,0,key.Length);key=null;note.Clear();dirty=false;}
- note=null;page=n;editing=false;body.Children.Clear();nav.Children.Clear();status.Text="";
+ note=null;ideas=null;blocks=null;page=n;editing=false;body.Children.Clear();nav.Children.Clear();status.Text="";
  drawTabs();
  status.Text="左右拖动顶部翻页    ·    Ctrl + Tab 切换";
- if(n==0)tasks();else if(n==2)vault();else if(n==1)ideaBoard();else doc(read(docFile()));
+ if(kindNow=="任务"){selectTasks();tasks();}else if(kindNow=="密码")vault();else if(kindNow=="分块")ideaBoard();else doc(read(docFile()));
  scroll.ScrollToTop();}
- void hide(){if(!flush())return;if(page==2)show(2);panel.Hide();}
+ void hide(){if(!flush())return;if(kindNow=="密码")show(page);panel.Hide();}
  void tick(){
  flush();
- if(key!=null&&(DateTime.Now-touch).TotalMinutes>=2)show(2);
- if(day!=Today()){day=Today();foreach(var j in jobs.Where(x=>x.kind=="每日"))j.checks.Clear();save();if(page==0&&!editing)show(0);}
- foreach(var j in jobs.Where(x=>active(x)&&!done(x)&&x.time!=""&&x.alert!=due(x))){
+ if(key!=null&&(DateTime.Now-touch).TotalMinutes>=2)show(page);
+ bool rollover=day!=Today();day=Today();
+ foreach(int i in visible().Where(i=>typeAt(i)=="任务")){
+ var list=loadTasks(i).tasks;
+ if(rollover){foreach(var task in list.Where(x=>x.kind=="每日"))task.checks.Clear();put(scoped(i,"jobs.json"),json.Serialize(list));if(page==i&&!editing)show(i);}
+ foreach(var j in list.Where(x=>active(x)&&!done(x)&&x.time!=""&&x.alert!=due(x))){
  DateTime dt;if(DateTime.TryParse(due(j),out dt)&&dt.Date==DateTime.Today&&dt<=DateTime.Now){
- j.alert=due(j);save();mark.Visibility=Visibility.Visible;System.Media.SystemSounds.Asterisk.Play();break;}}
+ j.alert=due(j);put(scoped(i,"jobs.json"),json.Serialize(list));mark.Visibility=Visibility.Visible;System.Media.SystemSounds.Asterisk.Play();break;}}}
  }
  Cat(){
  if(File.Exists(file("pages.json")))sheets=json.Deserialize<List<Sheet>>(read("pages.json"));page=visible()[0];
- if(File.Exists(file("group-names.json")))captions=json.Deserialize<Dictionary<string,string>>(read("group-names.json"));
- if(File.Exists(file("groups.json")))groups=json.Deserialize<List<string>>(read("groups.json"));
- import();if(File.Exists(file("jobs.json"))&&File.GetLastWriteTime(file("jobs.json")).Date<DateTime.Today){foreach(var j in jobs.Where(x=>x.kind=="每日"))j.checks.Clear();save();}WindowStyle=WindowStyle.None;AllowsTransparency=true;Background=Brushes.Transparent;Topmost=true;ShowInTaskbar=false;ResizeMode=ResizeMode.NoResize;Width=82;Height=84;Title="喵记";
+ foreach(int i in visible().Where(i=>typeAt(i)=="任务"))loadTasks(i);
+ WindowStyle=WindowStyle.None;AllowsTransparency=true;Background=Brushes.Transparent;Topmost=true;ShowInTaskbar=false;ResizeMode=ResizeMode.NoResize;Width=82;Height=84;Title="喵记";
  var area=SystemParameters.WorkArea;Left=area.Right-112;Top=area.Bottom-175;
  var cat=new Grid{Background=Brushes.Transparent};
  var bitmap=new System.Windows.Media.Imaging.BitmapImage();
  using(var stream=typeof(Cat).Assembly.GetManifestResourceStream("Kitten.png")){
  bitmap.BeginInit();bitmap.CacheOption=System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
  bitmap.DecodePixelWidth=256;bitmap.StreamSource=stream;bitmap.EndInit();bitmap.Freeze();}
- var kitten=new Image{Source=bitmap,Stretch=Stretch.Uniform};
+ Icon=bitmap;var kitten=new Image{Source=bitmap,Stretch=Stretch.Uniform};
  RenderOptions.SetBitmapScalingMode(kitten,BitmapScalingMode.HighQuality);
  cat.Children.Add(kitten);
  Content=cat;Cursor=Cursors.Hand;ToolTip="喵记 · 点击展开，拖动换位置";
  mark=new TextBlock{Text="●",Foreground=Brushes.Tomato,HorizontalAlignment=HorizontalAlignment.Right,FontSize=22,Visibility=Visibility.Hidden};cat.Children.Add(mark);
- panel=new Window{Title="喵记",Width=428,Height=Math.Min(623,area.Height-10),Topmost=true,WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,Background=ink("#F8F7F1"),FontFamily=new FontFamily("Microsoft YaHei UI"),FontSize=14};
+ panel=new Window{Icon=bitmap,Title="喵记",Width=428,Height=Math.Min(623,area.Height-10),Topmost=true,WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,Background=ink("#F8F7F1"),FontFamily=new FontFamily("Microsoft YaHei UI"),FontSize=14};
  panel.Background=Brushes.Transparent;panel.AllowsTransparency=true;
  var dock=new DockPanel{Margin=new Thickness(14,12,14,8)};
  var bg=new LinearGradientBrush();bg.StartPoint=new Point(0,0);bg.EndPoint=new Point(.3,1);
@@ -511,13 +627,13 @@ class Cat:Window {
  var hero=row(head);hero.VerticalAlignment=VerticalAlignment.Center;
  hero.Children.Add(new Image{Source=bitmap,Width=46,Margin=new Thickness(3,0,6,0)});
  label(hero,"喵记",21).FontWeight=FontWeights.Bold;
- var date=label(hero,DateTime.Now.ToString("M 月 d 日   ddd"),12,"#405F68");date.VerticalAlignment=VerticalAlignment.Center;
+ var date=label(hero,DateTime.Now.ToString("M/d ddd"),12,"#405F68");date.VerticalAlignment=VerticalAlignment.Center;
  var line=new DockPanel{Margin=new Thickness(0,6,0,12),Background=Brushes.Transparent};
  dock.Children.Add(line);DockPanel.SetDock(line,Dock.Top);
  var left=row(line);btn(left,"‹",()=>step(-1)).ToolTip="上一页";
  var right=row(line);DockPanel.SetDock(right,Dock.Right);
  btn(right,"›",()=>step(1)).ToolTip="下一页";
- var plus=btn(right,"＋",()=>manage(true));plus.Background=ink("#DEB956");plus.ToolTip="添加笔记页";
+ var plus=btn(right,"＋",()=>manage(true));plus.Background=ink("#DEB956");plus.ToolTip="新建主题";
  btn(right,"管理",()=>manage(false)).ToolTip="改名、移除、恢复页签";
  nav=new StackPanel{Orientation=Orientation.Horizontal};
  strip=new ScrollViewer{Content=nav,HorizontalScrollBarVisibility=ScrollBarVisibility.Hidden,VerticalScrollBarVisibility=ScrollBarVisibility.Disabled};
@@ -532,8 +648,8 @@ class Cat:Window {
  <Track.IncreaseRepeatButton><RepeatButton Command='ScrollBar.PageDownCommand' Opacity='0'/></Track.IncreaseRepeatButton>
  </Track></Grid></ControlTemplate></Setter.Value></Setter></Style>");
  gestures(head);
- panel.Deactivated+=delegate{if(key!=null)show(2);};
- panel.PreviewKeyDown+=(o,e)=>{touch=DateTime.Now;if(e.Key==Key.Escape){if(shade!=null)dismiss();else hide();}if(e.Key==Key.S&&Keyboard.Modifiers==ModifierKeys.Control){flush();e.Handled=true;}};
+ panel.Deactivated+=delegate{if(key!=null)show(page);};
+ panel.PreviewKeyDown+=(o,e)=>{touch=DateTime.Now;if(e.Key==Key.V&&Keyboard.Modifiers==ModifierKeys.Control&&shade==null&&kindNow=="分块"&&!managing&&ideas!=null&&!(Keyboard.FocusedElement is TextBox)&&pastePicture(pictureBlock)){e.Handled=true;return;}if(e.Key==Key.Escape){if(shade!=null)dismiss();else hide();}if(e.Key==Key.S&&Keyboard.Modifiers==ModifierKeys.Control){flush();e.Handled=true;}};
  panel.Closing+=(o,e)=>{if(!closing){e.Cancel=true;hide();}};
  MouseLeftButtonDown+=delegate{double x=Left,y=Top;DragMove();Left=Math.Max(area.Left,Math.Min(Left,area.Right-Width));Top=Math.Max(area.Top,Math.Min(Top,area.Bottom-Height));
  if(Math.Abs(Left-x)+Math.Abs(Top-y)>4)return;
