@@ -327,7 +327,7 @@ class Cat:Window {
  var heading=label(top,sheets[page].Name+"   ·   "+ideas.Count,17);heading.FontWeight=FontWeights.SemiBold;
  if(ideas.Count==0){var empty=paper(blocks);label(empty,"点击上方的 ＋，开始记录第一张卡片。",14);}}
  else{
- note.Height=ideas.Count==0&&mainPics.Count==0?Math.Max(180,panel.Height-312):128;
+ fitEditor(note,mainPics);
  if(ideas.Count>0)label(blocks,"分块   ·   "+ideas.Count,14).FontWeight=FontWeights.SemiBold;}
  int index=0;TextBox target=null;
  foreach(var item in ideas.OrderByDescending(x=>x.pinned)){
@@ -351,7 +351,7 @@ class Cat:Window {
  var entryBox=box(field,item.text,70,kindNow=="密码");var place=attach(entryBox,card,item.pictures,false,item);configureEditor(entryBox,place);
  if(selectedCard==item)activeAttach=place;
  entryBox.GotKeyboardFocus+=delegate{activeAttach=place;selectedCard=item;};
- entryBox.Height=Double.NaN;entryBox.MinHeight=62;entryBox.MaxHeight=265;
+ fitEditor(entryBox,item.pictures);
  entryBox.Background=Brushes.Transparent;entryBox.FocusVisualStyle=null;entryBox.BorderThickness=new Thickness(0);
  entryBox.Padding=new Thickness(0,3,0,4);entryBox.FontSize=15;TextBlock.SetLineHeight(entryBox,24);
  entryBox.SelectionBrush=ink("#9DBDD2");
@@ -458,10 +458,18 @@ class Cat:Window {
  var button=btn(p,"贴图",delegate{if(!pastePicture(add))status.Text="请先截图或复制图片";});button.ToolTip="粘贴剪贴板里的图片（Ctrl + V）";}
  void pasteKeys(TextBox field,Action<string> add){
  field.PreviewKeyDown+=(o,e)=>{if(e.Key==Key.V&&Keyboard.Modifiers==ModifierKeys.Control&&shade==null&&pastePicture(add))e.Handled=true;};}
+ void fitEditor(TextBox field,List<string> pictures){
+ bool main=field==note;
+ bool picture=pictures.Count>0;
+ double max=main?Math.Max(180,panel.Height-312):265;
+ field.Height=Double.NaN;field.MaxHeight=max;
+ field.MinHeight=picture?29:(main?(ideas.Count==0?max:128):62);
+ field.Margin=picture?new Thickness(4,2,4,0):new Thickness(4);
+ }
  Action<string> attach(TextBox field,StackPanel parent,List<string> pictures,bool isTask,Idea owner=null){
  var tray=new StackPanel();parent.Children.Add(tray);
- Action changed=delegate{if(isTask)status.Text="点击保存任务以保留图片";else{dirty=true;flush();}};
- Action<string> add=data=>{pictures.Add(data);if(pictures==mainPics)note.Height=128;gallery(tray,pictures,changed,owner);changed();tray.BringIntoView();};
+ Action changed=delegate{if(isTask)status.Text="点击保存任务以保留图片";else{fitEditor(field,pictures);dirty=true;flush();}};
+ Action<string> add=data=>{pictures.Add(data);gallery(tray,pictures,changed,owner);changed();tray.BringIntoView();};
  gallery(tray,pictures,changed,owner);pasteKeys(field,add);return add;}
  void doc(string content){
  if(kindNow!="密码"&&!loadBlocks())return;
